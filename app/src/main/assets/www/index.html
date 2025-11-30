@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>My Flappy (static)</title>
+  <style>
+    :root{--bg:#70c5ce;--ground:#ded895}
+    html,body{height:100%;margin:0;font-family:system-ui,Segoe UI,Roboto,Helvetica,Arial}
+    .wrap{display:flex;gap:20px;padding:18px}
+    .game{background:linear-gradient(#b3ecff,#70c5ce);border-radius:12px;padding:8px;box-shadow:0 6px 24px rgba(0,0,0,.18)}
+    canvas{display:block;background:transparent;border-radius:8px}
+    .controls{min-width:300px}
+    label{display:block;margin:8px 0;font-size:13px}
+    .hint{font-size:13px;color:#444;margin-top:8px}
+    .small{font-size:12px;color:#666}
+    .btn{display:inline-block;padding:8px 12px;border-radius:8px;background:#6a5cff;color:white;text-decoration:none;cursor:pointer;margin-top:8px}
+    .footer{margin-top:10px;font-size:12px;color:#666}
+    @media(max-width:900px){.wrap{flex-direction:column;align-items:center}.controls{width:100%}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="game">
+      <canvas id="c" width="420" height="640"></canvas>
+    </div>
+    <div class="controls">
+      <h3>Static assets</h3>
+      <div class="hint">This app loads static files from <code>assets/www/assets/</code> if present. Place your files as:<br>
+      <strong>assets/bird.png</strong>, <strong>assets/pipe.png</strong>, <strong>assets/bg.png</strong>, <strong>assets/wing.mp3</strong>, <strong>assets/point.mp3</strong>, <strong>assets/hit.mp3</strong></div>
+      <div class="footer">Controls: tap / click / SPACE to flap. App is offline-ready. Replace files in the APK assets before building if you want custom static assets.</div>
+    </div>
+  </div>
+
+<script>
+// Simplified flappy logic; loads assets from ./assets/ if available
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const GRAVITY = 0.45, FLAP_V = -8.5, PIPE_SPEED = 2.2, PIPE_GAP = 150, PIPE_INTERVAL = 1400;
+let lastPipeAt = 0, pipes = [], lastTime = 0, score = 0, high = 0, state='menu';
+const bird = { x:100, y:H/2, r:18, vy:0, angle:0 };
+const imgs = { bird:null, pipe:null, bg:null };
+const aud = { wing:null, point:null, hit:null };
+let volume = 0.8;
+
+// try load static files from assets folder
+function tryLoadStatic(){
+  const base = './assets/';
+  const tryLoadImg = (name, key) => {
+    const img = new Image();
+    img.onload = ()=>{ imgs[key]=img; console.log('loaded', name); };
+    img.onerror = ()=>{ console.log('no', name); };
+    img.src = base + name;
+  };
+  tryLoadImg('bird.png','bird');
+  tryLoadImg('pipe.png','pipe');
+  tryLoadImg('bg.png','bg');
+
+  const tryLoadAudio = (name, key) => {
+    const a = new Audio();
+    a.src = base + name;
+    a.oncanplay = ()=>{ aud[key]=a; console.log('loaded audio', name); };
+    a.onerror = ()=>{ console.log('no audio', name); };
+  };
+  tryLoadAudio('wing.mp3','wing');
+  tryLoadAudio('point.mp3','point');
+  tryLoadAudio('hit.mp3','hit');
+}
+tryLoadStatic();
+
+// fallback visuals
+function makeFallbackImg(drawFn,w=64,h=64){ const off=document.createElement('canvas'); off.width=w; off.height=h; const g=off.getContext('2d'); drawFn(g,w,h); const img=new Image(); img.src=off.toDataURL(); return img; }
+imgs.bird = imgs.bird || makeFallbackImg((g,w,h)=>{ g.fillStyle='#ffdd57'; g.beginPath(); g.ellipse(w/2,h/2,w*0.45,h*0.38,0,0,Math.PI*2); g.fill(); g.fillStyle='#222'; g.beginPath(); g.ellipse(w*0.66,h*0.36,w*0.12,w*0.12,0,0,Math.PI*2); g.fill(); },64,44);
+imgs.pipe = imgs.pipe || makeFallbackImg((g,w,h)=>{ g.fillStyle='#1aa02d'; g.fillRect(0,0,w,h); g.fillStyle='#0f7a1b'; g.fillRect(0,h*0.7,w,h*0.3); },80,400);
+imgs.bg = imgs.bg || makeFallbackImg((g,w,h)=>{ const grad=g.createLinearGradient(0,0,0,h); grad.addColorStop(0,'#8ee0ff'); grad.addColorStop(1,'#b6f5ff'); g.fillStyle=grad; g.fillRect(0,0,w,h); },420,640);
+
+// sound fallback simple beeps
+const audioCtx = (window.AudioContext||window.webkitAudioContext)();
+function makeBeep(freq=880,duration=0.06){ return function(playVolume=1){ if(!audioCtx) return; const o=audioCtx.createOscillator(); const g=audioCtx.createGain(); o.type='sine'; o.frequency.value=freq; g.gain.value=playVolume*0.15; o.connect(g); g.connect(audioCtx.destination); o.start(); g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime+duration); o.stop(audioCtx.currentTime+duration); } }
+const beepWing = makeBeep(880,0.05), beepPoint = makeBeep(1320,0.08), beepHit = makeBeep(120,0.2);
+function playSound(name){
+  if(aud[name]){ const a = aud[name].cloneNode(); a.volume = volume; a.play().catch(()=>{}); } else { if(name==='wing') beepWing(volume); if(name==='point') beepPoint(volume); if(name==='hit') beepHit(volume); }
+}
+
+function spawnPipe(){ const margin=60; const topH = Math.floor(Math.random()*(H-2*margin-PIPE_GAP))+margin; pipes.push({x:W, topH, passed:false}); }
+
+function flap(){ if(state==='menu'){ state='playing'; score=0; pipes=[]; bird.y=H/2; bird.vy=0; lastPipeAt = performance.now(); } bird.vy = FLAP_V; bird.angle = -0.5; playSound('wing'); }
+canvas.addEventListener('click', flap); canvas.addEventListener('touchstart',(e)=>{e.preventDefault(); flap();},{passive:false});
+window.addEventListener('keydown',(e)=>{ if(e.code==='Space'){ e.preventDefault(); flap(); } if(e.key==='r'||e.key==='R'){ if(state==='over') restart(); } });
+
+function restart(){ state='menu'; score=0; pipes=[]; bird.y=H/2; bird.vy=0; }
+function drawBackground(){ if(imgs.bg && imgs.bg.complete) ctx.drawImage(imgs.bg,0,0,W,H); else { ctx.fillStyle='#b6f5ff'; ctx.fillRect(0,0,W,H); } }
+function drawGround(){ ctx.fillStyle='#ded895'; ctx.fillRect(0,H-80,W,80); }
+function drawBird(){ ctx.save(); ctx.translate(bird.x,bird.y); ctx.rotate(bird.angle); const w=48,h=36; if(imgs.bird && imgs.bird.complete) ctx.drawImage(imgs.bird,-w/2,-h/2,w,h); else { ctx.fillStyle='#ffdd57'; ctx.beginPath(); ctx.ellipse(0,0,w*0.45,h*0.38,0,0,Math.PI*2); ctx.fill(); ctx.fillStyle='#222'; ctx.beginPath(); ctx.ellipse(w*0.18,-h*0.14,w*0.12,w*0.12,0,0,Math.PI*2); ctx.fill(); } ctx.restore(); }
+function drawPipes(){ for(const p of pipes){ const pipeW=80; const topH=p.topH; if(imgs.pipe && imgs.pipe.complete){ ctx.save(); ctx.translate(p.x, topH/2); ctx.scale(1,-1); ctx.drawImage(imgs.pipe,-pipeW/2,-topH/2,pipeW,topH); ctx.restore(); const botH = H - topH - PIPE_GAP - 80; ctx.drawImage(imgs.pipe,p.x-pipeW/2, topH + PIPE_GAP, pipeW, botH); } else { ctx.fillStyle='#1aa02d'; ctx.fillRect(p.x-40,0,80,topH); ctx.fillRect(p.x-40,topH+PIPE_GAP,80,H-topH-PIPE_GAP-80); } } }
+
+function circleRectCollision(cx,cy,r,rx,ry,rw,rh){ const closestX = Math.max(rx, Math.min(cx, rx+rw)); const closestY = Math.max(ry, Math.min(cy, ry+rh)); const dx = cx - closestX; const dy = cy - closestY; return (dx*dx + dy*dy) < r*r; }
+
+function collide(){ if(bird.y + bird.r > H-80) return true; if(bird.y - bird.r < 0) return true; for(const p of pipes){ const pipeW=80, px = p.x-40, topH = p.topH, gapTop = topH, gapBottom = topH + PIPE_GAP; if(circleRectCollision(bird.x,bird.y,bird.r,px,0,pipeW,topH)) return true; const botH = H - gapBottom - 80; if(circleRectCollision(bird.x,bird.y,bird.r,px,gapBottom,pipeW,botH)) return true; } return false; }
+
+function update(dt){ if(state==='playing'){ if(performance.now() - lastPipeAt > PIPE_INTERVAL){ spawnPipe(); lastPipeAt = performance.now(); } for(const p of pipes){ p.x -= PIPE_SPEED * (dt/16); } pipes = pipes.filter(p=>p.x > -100); bird.vy += GRAVITY * (dt/16); bird.y += bird.vy * (dt/16); bird.angle += (bird.vy/20) * (dt/16); if(bird.angle > 1.2) bird.angle = 1.2; for(const p of pipes){ if(!p.passed && p.x + 40 < bird.x){ p.passed = true; score++; playSound('point'); } } if(collide()){ state='over'; playSound('hit'); if(score>high) high=score; } } }
+
+function draw(){ ctx.clearRect(0,0,W,H); drawBackground(); drawPipes(); drawGround(); drawBird(); ctx.fillStyle='rgba(20,20,20,0.9)'; ctx.font='28px system-ui'; ctx.textAlign='center'; if(state==='menu'){ ctx.fillText('Tap / Space to start', W/2, H/2 - 40); ctx.font='18px system-ui'; ctx.fillText('Bundled static assets loaded from assets/', W/2, H/2 - 12); } else if(state==='playing'){ ctx.font='36px system-ui'; ctx.fillText(score, W/2, 80); } else if(state==='over'){ ctx.font='42px system-ui'; ctx.fillText('Game Over', W/2, H/2 - 20); ctx.font='28px system-ui'; ctx.fillText('Score: ' + score + '   High: ' + high, W/2, H/2 + 18); ctx.font='18px system-ui'; ctx.fillText('Press R to restart', W/2, H/2 + 52); } }
+
+function loop(ts){ if(!lastTime) lastTime = ts; const dt = ts - lastTime; lastTime = ts; update(dt); draw(); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
